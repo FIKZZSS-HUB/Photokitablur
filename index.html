@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Webcam Pose Effect</title>
+<style>
+  :root{
+    --bg: #0c0e0f;
+    --panel: #15181a;
+    --line: #2a2f33;
+    --text: #e9ecee;
+    --muted: #8b9298;
+    --peace: #5fb8ff;
+    --fist: #ff4d4d;
+  }
+  *{ box-sizing: border-box; }
+  body{
+    margin:0;
+    min-height:100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    padding: 24px 16px 40px;
+  }
+  h1{
+    font-size: 1.15rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    margin: 4px 0 4px;
+    color: var(--text);
+  }
+  .sub{
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-bottom: 18px;
+    text-align:center;
+  }
+  .stage{
+    position: relative;
+    width: min(640px, 92vw);
+    aspect-ratio: 4/3;
+    border-radius: 16px;
+    overflow: hidden;
+    background: #000;
+    border: 1px solid var(--line);
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.02), 0 20px 60px -20px rgba(0,0,0,0.6);
+  }
+  video{
+    position:absolute;
+    inset:0;
+    width:100%;
+    height:100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+    transition: filter 0.25s ease;
+  }
+  canvas.overlay{
+    position:absolute;
+    inset:0;
+    width:100%;
+    height:100%;
+    transform: scaleX(-1);
+  }
+  .tint{
+    position:absolute;
+    inset:0;
+    background: var(--fist);
+    opacity: 0;
+    mix-blend-mode: multiply;
+    transition: opacity 0.25s ease;
+    pointer-events:none;
+  }
+  .badge{
+    position:absolute;
+    top:14px;
+    left:14px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.55);
+    border: 1px solid rgba(255,255,255,0.1);
+    font-size: 0.78rem;
+    color: var(--muted);
+    backdrop-filter: blur(4px);
+    transition: color 0.2s, border-color 0.2s;
+  }
+  .badge.peace{ color: var(--peace); border-color: var(--peace); }
+  .badge.fist{ color: var(--fist); border-color: var(--fist); }
+
+  .controls{
+    margin-top: 18px;
+    display:flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content:center;
+  }
+  button{
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--line);
+    padding: 10px 18px;
+    border-radius: 10px;
+    font-size: 0.85rem;
+    cursor: pointer;
+  }
+  button:hover{ border-color: #444; }
+  .legend{
+    margin-top: 16px;
+    display:flex;
+    gap: 18px;
+    font-size: 0.8rem;
+    color: var(--muted);
+    flex-wrap: wrap;
+    justify-content:center;
+  }
+  .legend span{ display:inline-flex; align-items:center; gap:6px; }
+  .dot{ width:8px; height:8px; border-radius:50%; display:inline-block; }
+  .status{
+    margin-top: 10px;
+    font-size: 0.78rem;
+    color: var(--muted);
+    min-height: 1.2em;
+    text-align:center;
+  }
+</style>
+</head>
+<body>
+
+  <h1>✌️ / 👊 Webcam Pose Effect</h1>
+  <p class="sub">Tunjukkan tangan ke kamera — peace = blur, kepalan = merah</p>
+
+  <div class="stage" id="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas class="overlay" id="overlay"></canvas>
+    <div class="tint" id="tint"></div>
+    <div class="badge" id="badge">Menunggu kamera…</div>
+  </div>
+
+  <div class="legend">
+    <span><span class="dot" style="background:var(--peace)"></span> Peace ✌️ → blur</span>
+    <span><span class="dot" style="background:var(--fist)"></span> Kepalan 👊 → merah</span>
+  </div>
+
+  <div class="controls">
+    <button id="startBtn">Mulai kamera</button>
+    <button id="skeletonBtn">Tampilkan/sembunyikan titik tangan</button>
+  </div>
+
+  <p class="status" id="status"></p>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script>
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const ctx = overlay.getContext('2d');
+const tint = document.getElementById('tint');
+const badge = document.getElementById('badge');
+const statusEl = document.getElementById('status');
+const startBtn = document.getElementById('startBtn');
+const skeletonBtn = document.getElementById('skeletonBtn');
+
+let showSkeleton = false;
+let camera = null;
+let currentPose = 'none';
+
+skeletonBtn.addEventListener('click', () => {
+  showSkeleton = !showSkeleton;
+  if (!showSkeleton) ctx.clearRect(0, 0, overlay.width, overlay.height);
+});
+
+// Landmark indices for fingertip / pip / mcp per finger (MediaPipe Hands)
+const FINGERS = {
+  thumb:  { tip: 4,  pip: 3,  mcp: 2 },
+  index:  { tip: 8,  pip: 6,  mcp: 5 },
+  middle: { tip: 12, pip: 10, mcp: 9 },
+  ring:   { tip: 16, pip: 14, mcp: 13 },
+  pinky:  { tip: 20, pip: 18, mcp: 17 },
+};
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+// Returns true if a finger is "extended" (tip far from palm relative to pip->mcp)
+function isExtended(landmarks, finger, wrist) {
+  const { tip, pip, mcp } = FINGERS[finger];
+  const tipToWrist = dist(landmarks[tip], wrist);
+  const mcpToWrist = dist(landmarks[mcp], wrist);
+  return tipToWrist > mcpToWrist * 1.15;
+}
+
+function detectPose(landmarks) {
+  const wrist = landmarks[0];
+  const extended = {
+    index: isExtended(landmarks, 'index', wrist),
+    middle: isExtended(landmarks, 'middle', wrist),
+    ring: isExtended(landmarks, 'ring', wrist),
+    pinky: isExtended(landmarks, 'pinky', wrist),
+  };
+
+  const extendedCount = Object.values(extended).filter(Boolean).length;
+
+  // Peace: index + middle extended, ring + pinky folded
+  if (extended.index && extended.middle && !extended.ring && !extended.pinky) {
+    return 'peace';
+  }
+  // Fist: nothing extended
+  if (extendedCount === 0) {
+    return 'fist';
+  }
+  return 'none';
+}
+
+function applyEffect(pose) {
+  if (pose === currentPose) return;
+  currentPose = pose;
+
+  if (pose === 'peace') {
+    video.style.filter = 'blur(10px)';
+    tint.style.opacity = 0;
+    badge.textContent = '✌️ Peace — blur aktif';
+    badge.className = 'badge peace';
+  } else if (pose === 'fist') {
+    video.style.filter = 'none';
+    tint.style.opacity = 0.45;
+    badge.textContent = '👊 Kepalan — merah aktif';
+    badge.className = 'badge fist';
+  } else {
+    video.style.filter = 'none';
+    tint.style.opacity = 0;
+    badge.textContent = 'Tidak ada pose terdeteksi';
+    badge.className = 'badge';
+  }
+}
+
+function drawLandmarks(landmarks) {
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  if (!showSkeleton) return;
+  ctx.fillStyle = '#5fb8ff';
+  for (const lm of landmarks) {
+    ctx.beginPath();
+    ctx.arc(lm.x * overlay.width, lm.y * overlay.height, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function onResults(results) {
+  overlay.width = video.videoWidth || 640;
+  overlay.height = video.videoHeight || 480;
+
+  if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+    const landmarks = results.multiHandLandmarks[0];
+    drawLandmarks(landmarks);
+    const pose = detectPose(landmarks);
+    applyEffect(pose);
+  } else {
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    applyEffect('none');
+  }
+}
+
+const hands = new Hands({
+  locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.6,
+  minTrackingConfidence: 0.6,
+});
+hands.onResults(onResults);
+
+async function startCamera() {
+  statusEl.textContent = 'Meminta izin kamera…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+
+    camera = new Camera(video, {
+      onFrame: async () => {
+        await hands.send({ image: video });
+      },
+      width: 640,
+      height: 480,
+    });
+    camera.start();
+
+    statusEl.textContent = '';
+    badge.textContent = 'Mencari tangan…';
+    startBtn.textContent = 'Kamera aktif';
+    startBtn.disabled = true;
+  } catch (err) {
+    statusEl.textContent = 'Gagal mengakses kamera: ' + err.message + '. Pastikan izin kamera diberikan dan halaman dibuka lewat https/localhost.';
+  }
+}
+
+startBtn.addEventListener('click', startCamera);
+</script>
+</body>
+</html>
